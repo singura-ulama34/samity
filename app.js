@@ -25,15 +25,19 @@ const newest = c => list(c).sort((a, b) => (b.at || 0) - (a.at || 0));
 const members = () => list("members").filter(m => m.active).sort((a, b) => (a.at || 0) - (b.at || 0));
 
 const thisMonth = () => { const n = new Date(); return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, "0")}`; };
-// আগাম জমার জন্য সামনের ৬ মাসও দেখানো হয়
+// আগাম জমার জন্য সামনের ৬ মাস দেখানো হয়; বোতাম চাপলে আরও ১২ মাস করে বাড়ে
+let ahead = 6;
 function months() {
-  const out = [], n = new Date(), now = new Date(n.getFullYear(), n.getMonth() + 6, 1); let [y, m] = S.rates[0].from.split("-").map(Number);
-  while (y < now.getFullYear() || (y === now.getFullYear() && m <= now.getMonth() + 1)) {
+  const out = [], n = new Date(), e = new Date(n.getFullYear(), n.getMonth() + ahead, 1); let [y, m] = S.rates[0].from.split("-").map(Number);
+  // আগাম তোলা জমা বা ভবিষ্যতের হার থাকলে সেই মাস পর্যন্ত দেখানো হয়
+  const end = [`${e.getFullYear()}-${String(e.getMonth() + 1).padStart(2, "0")}`, ...S.rates.map(r => r.from),
+    ...list("payments").flatMap(p => Object.keys(p)).filter(k => /^\d{4}-\d{2}$/.test(k))].sort().pop();
+  while (`${y}-${String(m).padStart(2, "0")}` <= end) {
     out.push(`${y}-${String(m).padStart(2, "0")}`); if (++m > 12) { m = 1; y++; }
   }
   return out;
 }
-const rate = k => [...S.rates].reverse().find(r => k >= r.from)?.amount || 0;
+const rate = k => [...S.rates].reverse().find(r => k >= r.from && r.amount > 0)?.amount || 0;
 const monthName = k => new Date(k + "-01T12:00").toLocaleDateString("bn-BD", { month: "short" });
 const dues = () => [...months().map(k => ({ k, title: monthName(k), year: k.slice(0, 4), amount: rate(k), future: k > thisMonth() })),
   ...S.yearly.map(y => ({ k: y.id, title: y.title, year: "", amount: y.amount }))];
@@ -46,7 +50,8 @@ function account(id) {
 const bizCalc = b => { const total = Math.round(b.amount * (1 + b.profit / 100)), each = Math.round(total / b.count);
   const got = b.paid >= b.count ? total : each * b.paid; return { total, each, got, left: total - got }; };
 function totals() {
-  const savings = list("payments").reduce((a, p) => a + Object.entries(p).filter(([k]) => k !== "id").reduce((x, [, v]) => x + v, 0), 0);
+  // বের করে দেওয়া সদস্যের জমা মোট হিসাবে ধরা হয় না
+  const savings = members().reduce((a, m) => a + account(m.id).paid, 0);
   const biz = list("business"), out = biz.reduce((a, b) => a + b.amount, 0), got = biz.reduce((a, b) => a + bizCalc(b).got, 0);
   const other = list("tx").reduce((a, t) => a + t.amount, 0);
   return { savings, invested: biz.filter(b => bizCalc(b).left > 0).reduce((a, b) => a + b.amount, 0), cash: savings - out + got + other };
@@ -87,7 +92,7 @@ const pages = {
     return head(m.name, "savings") + `<main><div class="card row"><span>জমা <b class="g">${tk(a.paid)}</b></span><span>বাকি <b class="r">${tk(a.due)}</b></span></div>`
       + (owner ? "<div class='small'>কোনো ঘরে চাপ দিলে জমা/বাকি বদলাবে।</div>" : "")
       + years.map(y => `<h2>${bn(+y).replace(/,/g, "")} সাল</h2><div class="grid">${all.filter(d => d.year === y).map(cell).join("")}</div>`).join("")
-      + `<h2>বাৎসরিক এককালীন</h2><div class="grid">${all.filter(d => !d.year).map(cell).join("")}</div></main>`;
+      + `<button class="alt" data-do="more">আরও ১২ মাস দেখান</button><h2>বাৎসরিক এককালীন</h2><div class="grid">${all.filter(d => !d.year).map(cell).join("")}</div></main>`;
   },
   business() {
     return head("ব্যবসা ও লেনদেন") + "<main>" + newest("business").map(b => { const c = bizCalc(b);
@@ -127,6 +132,8 @@ const pages = {
       + (owner ? `\n<button class="alt" data-code="${m.id}">নতুন কোড</button> <button class="del" data-remove="${m.id}">বের করুন</button>` : "") + "</div>").join("")
       + (owner ? "<h2>নতুন সদস্য</h2>" + form("member", [["name", "নাম"], ["phone", "মোবাইল নম্বর", "tel"]], "যোগ করে কোড নিন")
         + "<h2>সঞ্চয়ের পরিমাণ</h2>" + form("rate", [["from", "কোন মাস থেকে", "month"], ["amount", "মাসিক টাকা", "number"]], "সংরক্ষণ")
+        + S.rates.map((r, i) => `<div class="card">${esc(r.from)} থেকে মাসিক ${tk(r.amount)}${i ? `\n<button class="del" data-delrate="${r.from}">মুছুন</button>` : ""}</div>`).join("")
+        + "<h2>বাৎসরিক এককালীন</h2>" + S.yearly.map(y => `<div class="card">${esc(y.title)}: ${tk(y.amount)}\n<button class="del" data-delyear="${y.id}">মুছুন</button></div>`).join("")
         + form("yearly", [["title", "এককালীন সঞ্চয়ের নাম (যেমন ঈদ ২০২৭)"], ["amount", "টাকা", "number"]], "যোগ করুন")
         + "<h2>সংগঠনের নাম</h2>" + form("org", [["name", "নাম", "text", S.name]], "বদলান") : "") + "</main>";
   }
@@ -200,9 +207,9 @@ document.addEventListener("submit", async e => {
     if (act === "biz") { if (+f.count < 1 || +f.amount <= 0) throw new Error("টাকা ও কিস্তির সংখ্যা ঠিক করে দিন");
       await addDoc(collection(db, "business"), { name: f.name, amount: +f.amount, profit: +f.profit, count: Math.floor(+f.count), start: f.start, paid: 0, at });
       await log(`নতুন বিনিয়োগ: ${f.name}, ${tk(+f.amount)}`); }
-    if (act === "rate") { const rates = [...S.rates.filter(r => r.from !== f.from), { from: f.from, amount: +f.amount }].sort((a, b) => a.from.localeCompare(b.from));
+    if (act === "rate") { if (+f.amount <= 0) throw new Error("টাকার পরিমাণ ঠিক করে দিন"); const rates = [...S.rates.filter(r => r.from !== f.from), { from: f.from, amount: +f.amount }].sort((a, b) => a.from.localeCompare(b.from));
       await setDoc(doc(db, "settings", "main"), { ...S, rates }); await log(`${f.from} থেকে মাসিক সঞ্চয় ${tk(+f.amount)}`); }
-    if (act === "yearly") { await setDoc(doc(db, "settings", "main"), { ...S, yearly: [...S.yearly, { id: "y" + at, title: f.title, amount: +f.amount }] }); await log(`এককালীন সঞ্চয়: ${f.title}, ${tk(+f.amount)}`); }
+    if (act === "yearly") { if (+f.amount <= 0) throw new Error("টাকার পরিমাণ ঠিক করে দিন"); await setDoc(doc(db, "settings", "main"), { ...S, yearly: [...S.yearly, { id: "y" + at, title: f.title, amount: +f.amount }] }); await log(`এককালীন সঞ্চয়: ${f.title}, ${tk(+f.amount)}`); }
     if (act === "org") await setDoc(doc(db, "settings", "main"), { ...S, name: f.name });
     document.activeElement?.blur(); render();
   } catch (err) {
@@ -215,6 +222,7 @@ document.addEventListener("click", async e => {
   const el = e.target.closest("button"); if (!el) return;
   const d = el.dataset;
   try {
+    if (d.do === "more") { ahead += 12; render(); }
     if (d.do === "logout") await signOut(auth);
     if (d.do === "password") { const p = prompt("নতুন পাসওয়ার্ড (অন্তত ৬ অক্ষর)"); if (p) { await updatePassword(auth.currentUser, en(p)); alert("বদলানো হয়েছে"); } }
     if (d.do === "reset") { const m = prompt("আপনার ওনার ইমেইল"); if (m) { await sendPasswordResetEmail(auth, m); alert("ইমেইল দেখুন"); } }
@@ -224,6 +232,13 @@ document.addEventListener("click", async e => {
       if (!confirm(text + "?")) return;
       await setDoc(doc(db, "payments", id), { [k]: has ? deleteField() : item.amount }, { merge: true }); await log(text);
     }
+    if (d.delyear) {
+      const y = S.yearly.find(x => x.id === d.delyear);
+      if (!confirm(`"${y.title}" মুছবেন? এই খাতে তোলা জমাও মুছে যাবে।`)) return;
+      for (const p of list("payments").filter(p => y.id in p)) await setDoc(doc(db, "payments", p.id), { [y.id]: deleteField() }, { merge: true });
+      await setDoc(doc(db, "settings", "main"), { ...S, yearly: S.yearly.filter(x => x.id !== y.id) }); await log(`মুছে ফেলা হলো: ${y.title}`);
+    }
+    if (d.delrate && confirm("এই হার মুছবেন?")) { await setDoc(doc(db, "settings", "main"), { ...S, rates: S.rates.filter(r => r.from !== d.delrate) }); await log(`${d.delrate} এর মাসিক হার মুছে ফেলা হলো`); }
     if (d.inst) {
       const [id, step] = d.inst.split("|"), b = D.business[id], paid = b.paid + +step;
       if (paid < 0 || paid > b.count || !confirm("নিশ্চিত?")) return;
@@ -231,7 +246,7 @@ document.addEventListener("click", async e => {
     }
     if (d.del && confirm("মুছে ফেলবেন?")) { const [c, id] = d.del.split("/"), x = D[c][id]; await deleteDoc(doc(db, c, id)); await log(`মুছে ফেলা হলো: ${x.title || x.name}`); }
     if (d.code) { const m = D.members[d.code]; if (confirm("আগের কোড/পাসওয়ার্ড বাতিল হবে। নতুন কোড দেবেন?")) await issueCode(d.code, m.phone, m.uid); }
-    if (d.remove) { const m = D.members[d.remove]; if (confirm(m.name + " কে বের করবেন? তার জমার হিসাব থেকে যাবে।")) {
+    if (d.remove) { const m = D.members[d.remove]; if (confirm(m.name + " কে বের করবেন? তার জমা মোট হিসাব থেকে বাদ যাবে।")) {
       if (m.uid) await deleteDoc(doc(db, "access", m.uid)); await updateDoc(doc(db, "members", d.remove), { active: false }); } }
   } catch (err) { alert("হয়নি: " + err.message); }
 });
