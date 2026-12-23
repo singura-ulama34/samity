@@ -24,8 +24,10 @@ const list = c => Object.entries(D[c] || {}).map(([id, v]) => ({ id, ...v }));
 const newest = c => list(c).sort((a, b) => (b.at || 0) - (a.at || 0));
 const members = () => list("members").filter(m => m.active).sort((a, b) => (a.at || 0) - (b.at || 0));
 
+const thisMonth = () => { const n = new Date(); return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, "0")}`; };
+// আগাম জমার জন্য সামনের ৬ মাসও দেখানো হয়
 function months() {
-  const out = [], now = new Date(); let [y, m] = S.rates[0].from.split("-").map(Number);
+  const out = [], n = new Date(), now = new Date(n.getFullYear(), n.getMonth() + 6, 1); let [y, m] = S.rates[0].from.split("-").map(Number);
   while (y < now.getFullYear() || (y === now.getFullYear() && m <= now.getMonth() + 1)) {
     out.push(`${y}-${String(m).padStart(2, "0")}`); if (++m > 12) { m = 1; y++; }
   }
@@ -33,12 +35,12 @@ function months() {
 }
 const rate = k => [...S.rates].reverse().find(r => k >= r.from)?.amount || 0;
 const monthName = k => new Date(k + "-01T12:00").toLocaleDateString("bn-BD", { month: "short" });
-const dues = () => [...months().map(k => ({ k, title: monthName(k), year: k.slice(0, 4), amount: rate(k) })),
+const dues = () => [...months().map(k => ({ k, title: monthName(k), year: k.slice(0, 4), amount: rate(k), future: k > thisMonth() })),
   ...S.yearly.map(y => ({ k: y.id, title: y.title, year: "", amount: y.amount }))];
 function account(id) {
   const p = D.payments?.[id] || {};
   const paid = Object.values(p).reduce((a, b) => a + b, 0);
-  const due = dues().filter(d => !(d.k in p)).reduce((a, d) => a + d.amount, 0);
+  const due = dues().filter(d => !(d.k in p) && !d.future).reduce((a, d) => a + d.amount, 0);
   return { p, paid, due };
 }
 const bizCalc = b => { const total = Math.round(b.amount * (1 + b.profit / 100)), each = Math.round(total / b.count);
@@ -80,7 +82,7 @@ const pages = {
   member(id) {
     const m = D.members?.[id]; if (!m) return pages.savings();
     const a = account(id);
-    const cell = d => `<${owner ? "button" : "div"} class="cell ${d.k in a.p ? "ok" : ""}" ${owner ? `data-pay="${id}|${d.k}"` : ""}><b>${esc(d.title)}</b><br>${tk(a.p[d.k] ?? d.amount)}<br>${d.k in a.p ? "দিয়েছে" : "বাকি"}</${owner ? "button" : "div"}>`;
+    const cell = d => `<${owner ? "button" : "div"} class="cell ${d.k in a.p ? "ok" : ""}" style="${d.future && !(d.k in a.p) ? "background:#eceeed;color:#555" : ""}" ${owner ? `data-pay="${id}|${d.k}"` : ""}><b>${esc(d.title)}</b><br>${tk(a.p[d.k] ?? d.amount)}<br>${d.k in a.p ? "দিয়েছে" : d.future ? "আগাম" : "বাকি"}</${owner ? "button" : "div"}>`;
     const all = dues(), years = [...new Set(all.map(d => d.year).filter(Boolean))];
     return head(m.name, "savings") + `<main><div class="card row"><span>জমা <b class="g">${tk(a.paid)}</b></span><span>বাকি <b class="r">${tk(a.due)}</b></span></div>`
       + (owner ? "<div class='small'>কোনো ঘরে চাপ দিলে জমা/বাকি বদলাবে।</div>" : "")
