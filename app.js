@@ -25,16 +25,13 @@ const newest = c => list(c).sort((a, b) => (b.at || 0) - (a.at || 0));
 const members = () => list("members").filter(m => m.active).sort((a, b) => (a.at || 0) - (b.at || 0));
 
 const thisMonth = () => { const n = new Date(); return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, "0")}`; };
-// সাধারণ তালিকায় বর্তমান মাস থেকে পরের ৬ মাস দেখায়।
-// যেকোনো দূর ভবিষ্যতের মাস আগাম জমা দিলে সেটিও তালিকায় যুক্ত হয়।
+// আগাম জমার জন্য সামনের ৬ মাসও দেখানো হয়
 function months() {
-  const out = [], n = new Date(), end = new Date(n.getFullYear(), n.getMonth() + 6, 1);
-  let [y, m] = S.rates[0].from.split("-").map(Number);
-  while (y < end.getFullYear() || (y === end.getFullYear() && m <= end.getMonth() + 1)) {
+  const out = [], n = new Date(), now = new Date(n.getFullYear(), n.getMonth() + 6, 1); let [y, m] = S.rates[0].from.split("-").map(Number);
+  while (y < now.getFullYear() || (y === now.getFullYear() && m <= now.getMonth() + 1)) {
     out.push(`${y}-${String(m).padStart(2, "0")}`); if (++m > 12) { m = 1; y++; }
   }
-  const savedMonths = list("payments").flatMap(p => Object.keys(p).filter(k => /^\d{4}-\d{2}$/.test(k)));
-  return [...new Set([...out, ...savedMonths])].sort();
+  return out;
 }
 const rate = k => [...S.rates].reverse().find(r => k >= r.from)?.amount || 0;
 const monthName = k => new Date(k + "-01T12:00").toLocaleDateString("bn-BD", { month: "short" });
@@ -49,9 +46,7 @@ function account(id) {
 const bizCalc = b => { const total = Math.round(b.amount * (1 + b.profit / 100)), each = Math.round(total / b.count);
   const got = b.paid >= b.count ? total : each * b.paid; return { total, each, got, left: total - got }; };
 function totals() {
-  // নিষ্ক্রিয় সদস্যের পুরোনো পেমেন্ট সংরক্ষিত থাকবে, তবে মোট সঞ্চয়ে গণনা হবে না।
-  const savings = list("payments").filter(p => D.members?.[p.id]?.active === true)
-    .reduce((a, p) => a + Object.entries(p).filter(([k]) => k !== "id").reduce((x, [, v]) => x + Number(v || 0), 0), 0);
+  const savings = list("payments").reduce((a, p) => a + Object.entries(p).filter(([k]) => k !== "id").reduce((x, [, v]) => x + v, 0), 0);
   const biz = list("business"), out = biz.reduce((a, b) => a + b.amount, 0), got = biz.reduce((a, b) => a + bizCalc(b).got, 0);
   const other = list("tx").reduce((a, t) => a + t.amount, 0);
   return { savings, invested: biz.filter(b => bizCalc(b).left > 0).reduce((a, b) => a + b.amount, 0), cash: savings - out + got + other };
@@ -92,8 +87,7 @@ const pages = {
     return head(m.name, "savings") + `<main><div class="card row"><span>জমা <b class="g">${tk(a.paid)}</b></span><span>বাকি <b class="r">${tk(a.due)}</b></span></div>`
       + (owner ? "<div class='small'>কোনো ঘরে চাপ দিলে জমা/বাকি বদলাবে।</div>" : "")
       + years.map(y => `<h2>${bn(+y).replace(/,/g, "")} সাল</h2><div class="grid">${all.filter(d => d.year === y).map(cell).join("")}</div>`).join("")
-      + (owner ? `<h2>যেকোনো ভবিষ্যৎ মাসের জমা</h2><form class="card" data-act="futurepay"><label>মাস নির্বাচন করুন<input name="month" type="month" required></label><button>এই মাসের টাকা জমা দেখান</button></form>` : "")
-      + `<h2>বাৎসরিক এককালীন</h2><div class="grid">${all.filter(d => !d.year).map(d => `<div>${cell(d)}${owner ? `<button class="alt" data-year-edit="${esc(d.k)}">পরিবর্তন</button>` : ""}</div>`).join("")}</div></main>`;
+      + `<h2>বাৎসরিক এককালীন</h2><div class="grid">${all.filter(d => !d.year).map(cell).join("")}</div></main>`;
   },
   business() {
     return head("ব্যবসা ও লেনদেন") + "<main>" + newest("business").map(b => { const c = bizCalc(b);
@@ -208,21 +202,7 @@ document.addEventListener("submit", async e => {
       await log(`নতুন বিনিয়োগ: ${f.name}, ${tk(+f.amount)}`); }
     if (act === "rate") { const rates = [...S.rates.filter(r => r.from !== f.from), { from: f.from, amount: +f.amount }].sort((a, b) => a.from.localeCompare(b.from));
       await setDoc(doc(db, "settings", "main"), { ...S, rates }); await log(`${f.from} থেকে মাসিক সঞ্চয় ${tk(+f.amount)}`); }
-    if (act === "yearly") {
-      if (+f.amount <= 0) throw new Error("টাকার পরিমাণ ঠিক করে দিন");
-      await setDoc(doc(db, "settings", "main"), { ...S, yearly: [...S.yearly, { id: "y" + at, title: f.title, amount: +f.amount }] });
-      await log(`এককালীন সঞ্চয়: ${f.title}, ${tk(+f.amount)}`);
-    }
-    if (act === "futurepay") {
-      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(f.month)) throw new Error("সঠিক মাস নির্বাচন করুন");
-      const amount = rate(f.month);
-      if (amount <= 0) throw new Error("এই মাসের জন্য মাসিক সঞ্চয়ের হার নির্ধারিত নেই। আগে সঞ্চয়ের পরিমাণ নির্ধারণ করুন।");
-      const payment = D.payments?.[location.hash.slice(1).split("/")[1]] || {};
-      if (f.month in payment) throw new Error("এই মাসের টাকা আগে থেকেই জমা দেখানো হয়েছে");
-      const memberId = location.hash.slice(1).split("/")[1];
-      await setDoc(doc(db, "payments", memberId), { [f.month]: amount }, { merge: true });
-      await log(`${D.members[memberId].name}: ${f.month} মাসের আগাম জমা ${tk(amount)}`);
-    }
+    if (act === "yearly") { await setDoc(doc(db, "settings", "main"), { ...S, yearly: [...S.yearly, { id: "y" + at, title: f.title, amount: +f.amount }] }); await log(`এককালীন সঞ্চয়: ${f.title}, ${tk(+f.amount)}`); }
     if (act === "org") await setDoc(doc(db, "settings", "main"), { ...S, name: f.name });
     document.activeElement?.blur(); render();
   } catch (err) {
@@ -243,25 +223,6 @@ document.addEventListener("click", async e => {
       const text = `${D.members[id].name}: ${item.title} ${item.year} ${has ? "জমা থেকে বাকি" : "বাকি থেকে জমা"} করা হলো`;
       if (!confirm(text + "?")) return;
       await setDoc(doc(db, "payments", id), { [k]: has ? deleteField() : item.amount }, { merge: true }); await log(text);
-    }
-    if (d.yearEdit) {
-      const item = S.yearly.find(y => y.id === d.yearEdit);
-      if (!item) throw new Error("এককালীন সঞ্চয়ের তথ্য পাওয়া যায়নি");
-      const title = prompt("এককালীন সঞ্চয়ের নাম", item.title);
-      if (title === null) return;
-      const rawAmount = prompt("টাকার পরিমাণ", String(item.amount));
-      if (rawAmount === null) return;
-      const amount = Number(en(rawAmount));
-      if (!title.trim() || !Number.isFinite(amount) || amount <= 0) throw new Error("নাম ও টাকার পরিমাণ সঠিকভাবে দিন");
-      const yearly = S.yearly.map(y => y.id === item.id ? { ...y, title: title.trim(), amount } : y);
-      await setDoc(doc(db, "settings", "main"), { ...S, yearly });
-      // যেসব সদস্যের এই এককালীন টাকা জমা দেখানো আছে, তাদের জমার অঙ্কও সংশোধন করা হয়।
-      for (const memberId of Object.keys(D.payments || {})) {
-        if (item.id in D.payments[memberId]) {
-          await setDoc(doc(db, "payments", memberId), { [item.id]: amount }, { merge: true });
-        }
-      }
-      await log(`এককালীন সঞ্চয় সংশোধন: ${title.trim()}, ${tk(amount)}`);
     }
     if (d.inst) {
       const [id, step] = d.inst.split("|"), b = D.business[id], paid = b.paid + +step;
